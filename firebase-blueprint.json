@@ -1,0 +1,255 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile in MESA GO",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "role": { "type": "string", "enum": ["CUSTOMER", "RESTAURANT_OWNER"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "email", "role", "createdAt", "updatedAt"]
+    },
+    "DeliveryAddress": {
+      "title": "DeliveryAddress",
+      "description": "Validated customer delivery address",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "label": { "type": "string" },
+        "formattedAddress": { "type": "string" },
+        "commune": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "validated": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "label", "formattedAddress", "commune", "lat", "lng", "validated", "createdAt", "updatedAt"]
+    },
+    "Restaurant": {
+      "title": "Restaurant",
+      "description": "Multi-tenant restaurant business entity",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "category": { "type": "string" },
+        "description": { "type": "string" },
+        "phone": { "type": "string" },
+        "address": { "type": "string" },
+        "commune": { "type": "string" },
+        "subscriptionPlanId": { "type": "string", "enum": ["BASIC", "PRO", "PREMIUM"] },
+        "subscriptionStatus": { "type": "string", "enum": ["ACTIVE", "PENDING", "PAST_DUE"] },
+        "commissionRatePct": { "type": "number" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "category", "description", "phone", "address", "commune", "subscriptionPlanId", "subscriptionStatus", "commissionRatePct", "active", "createdAt", "updatedAt"]
+    },
+    "RestaurantLocation": {
+      "title": "RestaurantLocation",
+      "description": "Geolocated restaurant base point (restaurant_locations)",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "address": { "type": "string" },
+        "commune": { "type": "string" },
+        "city": { "type": "string" },
+        "lat": { "type": "number" },
+        "lng": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restaurantId", "ownerId", "address", "commune", "city", "lat", "lng", "createdAt", "updatedAt"]
+    },
+    "DeliveryZone": {
+      "title": "DeliveryZone",
+      "description": "Polygon or radius delivery coverage zone (delivery_zones)",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "colorHex": { "type": "string" },
+        "communes": { "type": "string" },
+        "zoneType": { "type": "string", "enum": ["POLYGON", "RADIUS"] },
+        "vertices": { "type": "array" },
+        "centerLat": { "type": "number" },
+        "centerLng": { "type": "number" },
+        "radiusMeters": { "type": "number" },
+        "estimatedMinutes": { "type": "integer" },
+        "priority": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "temporarilyDisabled": { "type": "boolean" },
+        "scheduleStart": { "type": "string" },
+        "scheduleEnd": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restaurantId", "ownerId", "name", "colorHex", "communes", "zoneType", "vertices", "centerLat", "centerLng", "radiusMeters", "estimatedMinutes", "priority", "active", "temporarilyDisabled", "scheduleStart", "scheduleEnd", "createdAt", "updatedAt"]
+    },
+    "DeliveryZonePrice": {
+      "title": "DeliveryZonePrice",
+      "description": "Zone tariff and minimum order rules (delivery_zone_prices)",
+      "type": "object",
+      "properties": {
+        "zoneId": { "type": "string" },
+        "restaurantId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "deliveryPriceClp": { "type": "integer" },
+        "minOrderClp": { "type": "integer" },
+        "currency": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["zoneId", "restaurantId", "ownerId", "deliveryPriceClp", "minOrderClp", "currency", "createdAt", "updatedAt"]
+    },
+    "DeliverySettings": {
+      "title": "DeliverySettings",
+      "description": "Advanced per-restaurant delivery configuration (delivery_settings)",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "freeDeliveryThresholdClp": { "type": "integer" },
+        "conflictResolutionMode": { "type": "string", "enum": ["HIGHEST_PRIORITY", "LOWEST_PRICE", "CLOSEST_DISTANCE"] },
+        "coverageHoursText": { "type": "string" },
+        "deliveryPaused": { "type": "boolean" },
+        "providerType": { "type": "string", "enum": ["OPENSTREETMAP", "GOOGLE_MAPS", "MAPBOX"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restaurantId", "ownerId", "freeDeliveryThresholdClp", "conflictResolutionMode", "coverageHoursText", "deliveryPaused", "providerType", "createdAt", "updatedAt"]
+    },
+    "MenuItem": {
+      "title": "MenuItem",
+      "description": "Restaurant digital menu item",
+      "type": "object",
+      "properties": {
+        "restaurantId": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "category": { "type": "string" },
+        "priceClp": { "type": "integer" },
+        "available": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["restaurantId", "ownerId", "name", "description", "category", "priceClp", "available", "createdAt", "updatedAt"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Customer order with validated delivery zone fee",
+      "type": "object",
+      "properties": {
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "restaurantId": { "type": "string" },
+        "restaurantName": { "type": "string" },
+        "restaurantOwnerId": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotalClp": { "type": "integer" },
+        "deliveryFeeClp": { "type": "integer" },
+        "totalClp": { "type": "integer" },
+        "commissionClp": { "type": "integer" },
+        "zoneId": { "type": "string" },
+        "zoneName": { "type": "string" },
+        "deliveryAddress": { "type": "string" },
+        "deliveryCommune": { "type": "string" },
+        "deliveryLat": { "type": "number" },
+        "deliveryLng": { "type": "number" },
+        "estimatedMinutes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "PREPARING", "ON_THE_WAY", "DELIVERED", "CANCELLED"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "customerName", "restaurantId", "restaurantName", "restaurantOwnerId", "items", "subtotalClp", "deliveryFeeClp", "totalClp", "commissionClp", "zoneId", "zoneName", "deliveryAddress", "deliveryCommune", "deliveryLat", "deliveryLng", "estimatedMinutes", "status", "createdAt", "updatedAt"]
+    },
+    "SubscriptionPlan": {
+      "title": "SubscriptionPlan",
+      "description": "Configurable SaaS subscription plans",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "priceClp": { "type": "integer" },
+        "commissionPct": { "type": "number" },
+        "maxZones": { "type": "integer" },
+        "maxMenuItems": { "type": "integer" },
+        "featuresSummary": { "type": "string" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "priceClp", "commissionPct", "maxZones", "maxMenuItems", "featuresSummary", "active", "updatedAt"]
+    },
+    "PlatformSettings": {
+      "title": "PlatformSettings",
+      "description": "Global SuperAdmin platform configuration",
+      "type": "object",
+      "properties": {
+        "defaultCommissionPct": { "type": "number" },
+        "activePromoCode": { "type": "string" },
+        "activePromoDiscountPct": { "type": "integer" },
+        "paymentGatewayProvider": { "type": "string", "enum": ["WEBPAY_PLUS", "MERCADO_PAGO_CL", "FLOW_CL"] },
+        "paymentGatewayEndpoint": { "type": "string" },
+        "gatewayConfigured": { "type": "boolean" },
+        "mapProviderDefault": { "type": "string", "enum": ["OPENSTREETMAP", "GOOGLE_MAPS", "MAPBOX"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["defaultCommissionPct", "activePromoCode", "activePromoDiscountPct", "paymentGatewayProvider", "paymentGatewayEndpoint", "gatewayConfigured", "mapProviderDefault", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profiles"
+    },
+    "/users/{userId}/delivery_addresses/{addressId}": {
+      "schema": { "$ref": "#/entities/DeliveryAddress" },
+      "description": "Validated user delivery addresses"
+    },
+    "/restaurants/{restaurantId}": {
+      "schema": { "$ref": "#/entities/Restaurant" },
+      "description": "Multi-tenant restaurants"
+    },
+    "/restaurants/{restaurantId}/restaurant_locations/{locationId}": {
+      "schema": { "$ref": "#/entities/RestaurantLocation" },
+      "description": "Restaurant map coordinates"
+    },
+    "/restaurants/{restaurantId}/delivery_zones/{zoneId}": {
+      "schema": { "$ref": "#/entities/DeliveryZone" },
+      "description": "Delivery coverage polygons and radius zones"
+    },
+    "/restaurants/{restaurantId}/delivery_zone_prices/{priceId}": {
+      "schema": { "$ref": "#/entities/DeliveryZonePrice" },
+      "description": "Zone delivery tariffs and minimums"
+    },
+    "/restaurants/{restaurantId}/delivery_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DeliverySettings" },
+      "description": "Restaurant delivery rules and thresholds"
+    },
+    "/restaurants/{restaurantId}/menu_items/{itemId}": {
+      "schema": { "$ref": "#/entities/MenuItem" },
+      "description": "Restaurant menu catalog"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Orders with zone-validated delivery fee"
+    },
+    "/subscription_plans/{planId}": {
+      "schema": { "$ref": "#/entities/SubscriptionPlan" },
+      "description": "SaaS subscription tiers"
+    },
+    "/platform_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSettings" },
+      "description": "SuperAdmin platform & payment gateway config"
+    }
+  }
+}

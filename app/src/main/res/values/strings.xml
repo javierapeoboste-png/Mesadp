@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">MESA GO</string>
+    <string name="sign_in_google">Continuar con Google</string>
+    <string name="out_of_coverage_msg">Lo sentimos, todavía no tenemos cobertura de delivery para tu ubicación</string>
+    <string name="nav_store">Tienda</string>
+    <string name="nav_orders">Pedidos</string>
+    <string name="nav_restaurant">Mi Local</string>
+    <string name="nav_superadmin">Admin SaaS</string>
+</resources>

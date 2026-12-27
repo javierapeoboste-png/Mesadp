@@ -1,0 +1,6 @@
+{
+  "name": "MESA GO",
+  "description": "Plataforma SaaS multi-restaurante con mapa interactivo real, zonas de delivery por polígonos y radio, tienda digital, pedidos y gestión de suscripciones.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

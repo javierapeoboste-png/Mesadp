@@ -1,0 +1,110 @@
+name: Android CI - MESA GO
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          SDK_MANAGER=$(command -v sdkmanager || find "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools" -name sdkmanager | head -n 1)
+          if [ -n "$SDK_MANAGER" ]; then
+            yes | "$SDK_MANAGER" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Ensure debug keystore
+        run: |
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            echo "Restoring debug.keystore from debug.keystore.base64"
+            base64 -d debug.keystore.base64 > debug.keystore
+          fi
+          if [ ! -f debug.keystore ]; then
+            echo "AVISO: No se encontró debug.keystore.base64; generando keystore temporal (debes registrar su SHA-1 en Firebase Console para Google Sign-In)."
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1|SHA256" || true
+
+      - name: Verify Firebase config files
+        run: |
+          if [ ! -f app/google-services.json ] && [ -f google-services.json ]; then
+            echo "Moving root google-services.json into app/google-services.json"
+            cp google-services.json app/google-services.json
+          fi
+          if [ ! -f app/google-services.json ]; then
+            echo "ERROR: Falta app/google-services.json en el repositorio."
+            exit 1
+          fi
+          python3 -m json.tool app/google-services.json > /dev/null
+          if [ ! -f app/src/main/res/values/firebase_applet_config.xml ]; then
+            echo "ERROR: Falta app/src/main/res/values/firebase_applet_config.xml en el repositorio."
+            exit 1
+          fi
+
+      - name: Run Unit Tests
+        run: gradle :app:testDebugUnitTest --no-build-cache --no-configuration-cache
+
+      - name: Build Debug APK and AAB
+        run: gradle :app:assembleDebug :app:bundleDebug --no-build-cache --no-configuration-cache
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-go-apk
+          path: app/build/outputs/apk/debug/*.apk
+          compression-level: 0
+
+      - name: Upload AAB Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: mesa-go-aab
+          path: app/build/outputs/bundle/debug/*.aab
+          compression-level: 0
+
+      - name: Publish Direct Download Links (GitHub Release)
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          APK_FILE=$(find app/build/outputs/apk/debug -maxdepth 1 -name "*.apk" | head -n 1)
+          AAB_FILE=$(find app/build/outputs/bundle/debug -maxdepth 1 -name "*.aab" | head -n 1)
+          cp "$APK_FILE" MESA-GO.apk
+          cp "$AAB_FILE" MESA-GO.aab
+          TAG="latest-build"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" MESA-GO.apk MESA-GO.aab --clobber
+          else
+            gh release create "$TAG" MESA-GO.apk MESA-GO.aab \
+              --title "MESA GO - Descarga directa" \
+              --notes "Descarga directa del APK instalable y AAB sin comprimir en ZIP."
+          fi
+          {
+            echo "## Enlaces de descarga directa"
+            echo "- APK: https://github.com/${{ github.repository }}/releases/download/${TAG}/MESA-GO.apk"
+            echo "- AAB: https://github.com/${{ github.repository }}/releases/download/${TAG}/MESA-GO.aab"
+          } >> "$GITHUB_STEP_SUMMARY"
