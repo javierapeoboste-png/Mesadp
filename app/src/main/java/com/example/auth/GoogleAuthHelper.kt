@@ -70,12 +70,21 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import com.google.firebase.Firebase
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
+import android.os.SystemClock
+import androidx.compose.material3.OutlinedButton
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
+import androidx.credentials.exceptions.NoCredentialException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -89,20 +98,20 @@ fun attemptAutoSignIn(
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
-) {
+): Job? {
     if (Firebase.auth.currentUser != null) {
         onAuthSuccess()
-        return
+        return null
     }
     val activity = context.findActivity() ?: run {
         onUnauthenticated()
-        return
+        return null
     }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
         onUnauthenticated()
-        return
+        return null
     }
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
@@ -112,18 +121,27 @@ fun attemptAutoSignIn(
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(googleIdOption)
         .build()
-    scope.launch {
+    return scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val result = withTimeoutOrNull(4_500L) {
+                credentialManager.getCredential(activity, request)
+            }
+            val cred = result?.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                withTimeout(15_000L) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
                 onAuthSuccess()
             } else {
                 onUnauthenticated()
             }
         } catch (e: CancellationException) {
-            throw e
+            if (e is TimeoutCancellationException) {
+                onUnauthenticated()
+            } else {
+                throw e
+            }
         } catch (_: Exception) {
             onUnauthenticated()
         }
@@ -137,36 +155,88 @@ fun onGoogleSignInClicked(
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
     onAuthCancelled: () -> Unit = {}
-) {
+): Job? {
     val activity = context.findActivity() ?: run {
         onAuthError("No se pudo iniciar Google Sign-In sin un Activity válido.")
-        return
+        return null
     }
     val clientId = try {
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
         onAuthError("Configuración de Google Sign-In faltante (default_web_client_id).")
-        return
+        return null
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
+    val primaryRequest = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
         .build()
-    scope.launch {
+
+    return scope.launch {
+        val startedAt = SystemClock.elapsedRealtime()
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
+            val response = try {
+                withTimeout(35_000L) {
+                    credentialManager.getCredential(activity, primaryRequest)
+                }
+            } catch (e: NoCredentialException) {
+                Log.w("Auth", "GetSignInWithGoogleOption returned NoCredentialException; trying GetGoogleIdOption", e)
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                withTimeout(35_000L) {
+                    credentialManager.getCredential(activity, fallbackRequest)
+                }
+            } catch (e: GetCredentialUnsupportedException) {
+                Log.w("Auth", "GetSignInWithGoogleOption unsupported; trying GetGoogleIdOption", e)
+                val fallbackOption = GetGoogleIdOption.Builder()
+                    .setFilterByAuthorizedAccounts(false)
+                    .setServerClientId(clientId)
+                    .build()
+                val fallbackRequest = GetCredentialRequest.Builder()
+                    .addCredentialOption(fallbackOption)
+                    .build()
+                withTimeout(35_000L) {
+                    credentialManager.getCredential(activity, fallbackRequest)
+                }
+            }
+
+            val cred = response.credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                withTimeout(20_000L) {
+                    Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                }
                 onAuthSuccess()
             } else {
                 onAuthError("Tipo de credencial inesperado.")
             }
+        } catch (e: TimeoutCancellationException) {
+            Log.w("Auth", "Google Sign-In timed out", e)
+            onAuthError("La conexión con Google tardó demasiado. Verifica tu internet, Google Play Services o reintenta.")
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val elapsedMs = SystemClock.elapsedRealtime() - startedAt
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed (${elapsedMs}ms): ${e.message}", e)
+            val msg = e.message.orEmpty()
+            val looksLikeConfigReject = elapsedMs < 400L ||
+                msg.contains("16", ignoreCase = true) ||
+                msg.contains("10", ignoreCase = true) ||
+                msg.contains("whitelist", ignoreCase = true) ||
+                msg.contains("developer", ignoreCase = true) ||
+                msg.contains("failed", ignoreCase = true)
+            if (looksLikeConfigReject) {
+                onAuthError("Google Play Services rechazó o cerró el inicio de sesión. Si compilaste el APK fuera de AI Studio, verifica que debug.keystore (SHA-1) esté configurado en GitHub Secrets.")
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "CredentialManager error: ${e.type} - ${e.message}", e)
+            onAuthError(e.errorMessage?.toString() ?: e.localizedMessage ?: "Error de Google Credential Manager (${e.type})")
         } catch (e: Exception) {
             Log.e("Auth", "Google Sign-In failed", e)
             onAuthError(e.localizedMessage ?: "Error al iniciar sesión con Google")
@@ -202,9 +272,11 @@ fun AuthScreen(
     val credentialManager = remember { CredentialManager.create(context) }
     var isLoading by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var autoSignInJob by remember { mutableStateOf<Job?>(null) }
+    var activeSignInJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
-        attemptAutoSignIn(
+        autoSignInJob = attemptAutoSignIn(
             context = context,
             credentialManager = credentialManager,
             onAuthSuccess = onAuthSuccess,
@@ -316,21 +388,29 @@ fun AuthScreen(
 
             Button(
                 onClick = {
+                    autoSignInJob?.cancel()
+                    autoSignInJob = null
+                    activeSignInJob?.cancel()
                     errorMessage = null
                     isLoading = true
-                    onGoogleSignInClicked(
+                    activeSignInJob = onGoogleSignInClicked(
                         context = context,
                         credentialManager = credentialManager,
                         onAuthSuccess = {
                             isLoading = false
+                            activeSignInJob = null
                             onAuthSuccess()
                         },
                         onAuthError = { msg ->
                             isLoading = false
+                            activeSignInJob = null
                             errorMessage = msg
                         },
                         scope = scope,
-                        onAuthCancelled = { isLoading = false }
+                        onAuthCancelled = {
+                            isLoading = false
+                            activeSignInJob = null
+                        }
                     )
                 },
                 enabled = !isLoading,
@@ -356,6 +436,23 @@ fun AuthScreen(
                         text = stringResource(R.string.sign_in_google),
                         style = MaterialTheme.typography.titleMedium
                     )
+                }
+            }
+
+            if (isLoading) {
+                OutlinedButton(
+                    onClick = {
+                        activeSignInJob?.cancel()
+                        activeSignInJob = null
+                        isLoading = false
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("cancel_google_sign_in_button"),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Text("Cancelar y reintentar")
                 }
             }
         }
