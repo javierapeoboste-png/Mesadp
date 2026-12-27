@@ -126,6 +126,33 @@ app.post("/api/payments/chile/create", async (req: Request, res: Response) => {
   });
 });
 
+// Public shareable online catalog endpoint for QR & web links
+app.get("/tienda/:restaurantId", async (req: Request, res: Response) => {
+  const { restaurantId } = req.params;
+  try {
+    const restRes = await pool.query(
+      "SELECT id, name, category, description, address, commune, active FROM restaurants WHERE id = $1 LIMIT 1",
+      [restaurantId]
+    );
+    const restaurant = restRes.rows[0];
+    if (!restaurant) {
+      res.status(404).json({ error: "Restaurante no encontrado" });
+      return;
+    }
+    const menuRes = await pool.query(
+      "SELECT id, name, description, category, price_clp FROM menu_items WHERE restaurant_id = $1 AND available = TRUE ORDER BY category, name",
+      [restaurantId]
+    );
+    res.json({
+      restaurant,
+      appDeepLink: `mesago://tienda/${restaurantId}`,
+      items: menuRes.rows,
+    });
+  } catch (err) {
+    res.status(500).json({ error: "Error cargando catálogo online", details: String(err) });
+  }
+});
+
 const port = Number(process.env.PORT || 4000);
 app.listen(port, () => {
   console.log(`MESA GO backend listening on port ${port}`);

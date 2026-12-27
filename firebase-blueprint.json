@@ -47,6 +47,7 @@
         "subscriptionStatus": { "type": "string", "enum": ["ACTIVE", "PENDING", "PAST_DUE"] },
         "commissionRatePct": { "type": "number" },
         "active": { "type": "boolean" },
+        "logoBase64": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -140,6 +141,7 @@
         "category": { "type": "string" },
         "priceClp": { "type": "integer" },
         "available": { "type": "boolean" },
+        "imageBase64": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -168,6 +170,11 @@
         "deliveryLng": { "type": "number" },
         "estimatedMinutes": { "type": "integer" },
         "status": { "type": "string", "enum": ["PENDING", "CONFIRMED", "PREPARING", "ON_THE_WAY", "DELIVERED", "CANCELLED"] },
+        "receiptFolio": { "type": "string" },
+        "netAmountClp": { "type": "integer" },
+        "ivaClp": { "type": "integer" },
+        "paymentMethod": { "type": "string", "enum": ["WEBPAY_PLUS", "MERCADO_PAGO_CL", "FLOW_CL", "TRANSFERENCIA", "EFECTIVO"] },
+        "customerRut": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

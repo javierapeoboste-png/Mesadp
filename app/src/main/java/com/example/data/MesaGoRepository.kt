@@ -213,6 +213,23 @@ class MesaGoRepository(
         )
     }
 
+    suspend fun getRestaurantById(restaurantId: String): Result<Restaurant?> {
+        val path = "restaurants/$restaurantId"
+        return try {
+            requireUserId()
+            val cleanId = restaurantId.trim()
+            require(cleanId.isNotEmpty()) { "Código de tienda vacío" }
+            val snap = db.collection("restaurants").document(cleanId).get().await()
+            val rest = snap.toObject(Restaurant::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            Result.success(rest)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun createRestaurant(
         name: String,
         category: String,
@@ -221,7 +238,8 @@ class MesaGoRepository(
         address: String,
         commune: String,
         lat: Double,
-        lng: Double
+        lng: Double,
+        logoBase64: String = ""
     ): Result<String> {
         var path = "restaurants"
         return try {
@@ -233,24 +251,25 @@ class MesaGoRepository(
             val restRef = db.collection("restaurants").document()
             path = restRef.path
             val batch = db.batch()
-            batch.set(
-                restRef,
-                mapOf(
-                    "ownerId" to uid,
-                    "name" to name.trim().take(80),
-                    "category" to category.trim().ifBlank { "Restaurante" }.take(50),
-                    "description" to description.trim().take(400),
-                    "phone" to phone.trim().take(30),
-                    "address" to address.trim().take(160),
-                    "commune" to commune.trim().take(80),
-                    "subscriptionPlanId" to "BASIC",
-                    "subscriptionStatus" to "ACTIVE",
-                    "commissionRatePct" to 8.0,
-                    "active" to true,
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
+            val restPayload = buildMap<String, Any> {
+                put("ownerId", uid)
+                put("name", name.trim().take(80))
+                put("category", category.trim().ifBlank { "Restaurante" }.take(50))
+                put("description", description.trim().take(400))
+                put("phone", phone.trim().take(30))
+                put("address", address.trim().take(160))
+                put("commune", commune.trim().take(80))
+                put("subscriptionPlanId", "BASIC")
+                put("subscriptionStatus", "ACTIVE")
+                put("commissionRatePct", 8.0)
+                put("active", true)
+                if (logoBase64.isNotBlank()) {
+                    put("logoBase64", logoBase64.take(160000))
+                }
+                put("createdAt", FieldValue.serverTimestamp())
+                put("updatedAt", FieldValue.serverTimestamp())
+            }
+            batch.set(restRef, restPayload)
             val locRef = restRef.collection("restaurant_locations").document("primary")
             batch.set(
                 locRef,
@@ -305,6 +324,28 @@ class MesaGoRepository(
                 mapOf(
                     "subscriptionPlanId" to planId,
                     "subscriptionStatus" to status,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateRestaurantLogo(
+        restaurantId: String,
+        logoBase64: String
+    ): Result<Unit> {
+        val path = "restaurants/$restaurantId"
+        return try {
+            requireUserId()
+            db.collection("restaurants").document(restaurantId).update(
+                mapOf(
+                    "logoBase64" to logoBase64.take(160000),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             ).await()
@@ -501,8 +542,8 @@ class MesaGoRepository(
                 )
             }
 
-            val existingPrice = priceRef.get().await()
-            if (existingPrice.exists()) {
+            val existingPriceExists = if (zone.id.isBlank()) false else priceRef.get().await().exists()
+            if (existingPriceExists) {
                 batch.update(
                     priceRef,
                     mapOf(
@@ -673,6 +714,7 @@ class MesaGoRepository(
                 db.collection("restaurants").document(restaurantId).collection("menu_items").document()
             }
             path = ref.path
+            val safeCategory = item.category.trim().let { if (it.length < 2) "Principales" else it.take(40) }
             if (item.id.isBlank()) {
                 ref.set(
                     mapOf(
@@ -680,9 +722,10 @@ class MesaGoRepository(
                         "ownerId" to uid,
                         "name" to item.name.trim().take(80),
                         "description" to item.description.trim().take(300),
-                        "category" to item.category.trim().ifBlank { "Principales" }.take(40),
+                        "category" to safeCategory,
                         "priceClp" to item.priceClp,
                         "available" to item.available,
+                        "imageBase64" to item.imageBase64.take(160000),
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -692,9 +735,10 @@ class MesaGoRepository(
                     mapOf(
                         "name" to item.name.trim().take(80),
                         "description" to item.description.trim().take(300),
-                        "category" to item.category.trim().ifBlank { "Principales" }.take(40),
+                        "category" to safeCategory,
                         "priceClp" to item.priceClp,
                         "available" to item.available,
+                        "imageBase64" to item.imageBase64.take(160000),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -777,13 +821,24 @@ class MesaGoRepository(
         deliveryAddress: String,
         deliveryCommune: String,
         deliveryLat: Double,
-        deliveryLng: Double
+        deliveryLng: Double,
+        paymentMethod: String = "WEBPAY_PLUS",
+        customerRut: String = ""
     ): Result<String> {
         var path = "orders"
         return try {
             val uid = requireUserId()
             require(items.isNotEmpty() && items.size <= 40) { "Carrito vacío o excede 40 ítems" }
             require(deliveryAddress.trim().length in 3..200) { "Dirección de entrega inválida" }
+            val safePaymentMethod = if (paymentMethod in listOf(
+                    "WEBPAY_PLUS",
+                    "MERCADO_PAGO_CL",
+                    "FLOW_CL",
+                    "TRANSFERENCIA",
+                    "EFECTIVO"
+                )
+            ) paymentMethod else "WEBPAY_PLUS"
+            val safeRut = customerRut.trim().take(20)
 
             val restRef = db.collection("restaurants").document(restaurant.id)
             val zones = restRef.collection("delivery_zones")
@@ -833,7 +888,10 @@ class MesaGoRepository(
                     }
                     val totalClp = subtotalClp + coverage.finalDeliveryFeeClp
                     val commissionClp = ((subtotalClp * restaurant.commissionRatePct) / 100.0).toInt().coerceAtLeast(0)
+                    val netAmountClp = kotlin.math.round(totalClp / 1.19).toInt().coerceAtLeast(0)
+                    val ivaClp = (totalClp - netAmountClp).coerceAtLeast(0)
                     val orderRef = db.collection("orders").document()
+                    val receiptFolio = "BOL-${orderRef.id.take(6).uppercase()}"
                     path = orderRef.path
                     orderRef.set(
                         mapOf(
@@ -862,6 +920,11 @@ class MesaGoRepository(
                             "deliveryLng" to deliveryLng,
                             "estimatedMinutes" to coverage.estimatedMinutes,
                             "status" to "PENDING",
+                            "receiptFolio" to receiptFolio,
+                            "netAmountClp" to netAmountClp,
+                            "ivaClp" to ivaClp,
+                            "paymentMethod" to safePaymentMethod,
+                            "customerRut" to safeRut,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )

@@ -397,5 +397,201 @@ test("SuperAdmin email_verified check blocks spoofed unverified email and allows
   };
 
   await assertFails(spoofedAdminDb.collection("subscription_plans").doc("BASIC").set(planPayload));
+  // Matches MesaGoRepository.saveSubscriptionPlan: get() on non-existent doc before set()
+  await assertSucceeds(realAdminDb.collection("subscription_plans").doc("BASIC").get());
   await assertSucceeds(realAdminDb.collection("subscription_plans").doc("BASIC").set(planPayload));
+  // Matches SuperAdmin unfiltered observation queries in MesaGoRepository
+  await assertSucceeds(realAdminDb.collection("restaurants").get());
+  await assertSucceeds(realAdminDb.collection("orders").get());
 });
+
+test("Atomic createRestaurant WriteBatch creates restaurant, primary location, and default delivery_settings together", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const ts = pastDate(5000);
+  const restRef = ownerDb.collection("restaurants").doc("rest_batch_1");
+  const locRef = restRef.collection("restaurant_locations").doc("primary");
+  const settingsRef = restRef.collection("delivery_settings").doc("default");
+
+  const batch = ownerDb.batch();
+  batch.set(restRef, {
+    ownerId: OWNER_UID,
+    name: "Empanadas El Roble",
+    category: "Chilena",
+    description: "Horno de barro",
+    phone: "+56 9 5555 4444",
+    address: "Av. Irarrázaval 2200",
+    commune: "Ñuñoa",
+    subscriptionPlanId: "BASIC",
+    subscriptionStatus: "ACTIVE",
+    commissionRatePct: 8.0,
+    active: true,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  batch.set(locRef, {
+    restaurantId: "rest_batch_1",
+    ownerId: OWNER_UID,
+    address: "Av. Irarrázaval 2200",
+    commune: "Ñuñoa",
+    city: "Santiago",
+    lat: -33.453,
+    lng: -70.601,
+    createdAt: ts,
+    updatedAt: ts,
+  });
+  batch.set(settingsRef, {
+    restaurantId: "rest_batch_1",
+    ownerId: OWNER_UID,
+    freeDeliveryThresholdClp: 25000,
+    conflictResolutionMode: "HIGHEST_PRIORITY",
+    coverageHoursText: "09:00 - 23:30",
+    deliveryPaused: false,
+    providerType: "OPENSTREETMAP",
+    createdAt: ts,
+    updatedAt: ts,
+  });
+
+  await assertSucceeds(batch.commit());
+  await assertSucceeds(restRef.collection("delivery_zone_prices").doc("price_missing").get());
+});
+
+test("Restaurant logoBase64, MenuItem imageBase64, and Order boleta fields enforce size and enum rules", async () => {
+  const ownerDb = testEnv.authenticatedContext(OWNER_UID).firestore();
+  const customerDb = testEnv.authenticatedContext(CUSTOMER_UID).firestore();
+  const ts = pastDate(5000);
+
+  await assertSucceeds(
+    ownerDb.collection("restaurants").doc("rest_media").set({
+      ownerId: OWNER_UID,
+      name: "Café Cordillera",
+      category: "Cafetería",
+      description: "Café de especialidad",
+      phone: "+56 9 1234 5678",
+      address: "Providencia 1100",
+      commune: "Providencia",
+      subscriptionPlanId: "BASIC",
+      subscriptionStatus: "ACTIVE",
+      commissionRatePct: 8.0,
+      active: true,
+      logoBase64: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Update logo by owner succeeds; oversized > 160k fails
+  await assertSucceeds(
+    ownerDb.collection("restaurants").doc("rest_media").update({
+      logoBase64: "data:image/jpeg;base64,ABC123",
+      updatedAt: pastDate(1000),
+    })
+  );
+  await assertFails(
+    ownerDb.collection("restaurants").doc("rest_media").update({
+      logoBase64: "x".repeat(160005),
+      updatedAt: pastDate(500),
+    })
+  );
+
+  // Menu item with photo succeeds
+  await assertSucceeds(
+    ownerDb.collection("restaurants").doc("rest_media").collection("menu_items").doc("item_1").set({
+      restaurantId: "rest_media",
+      ownerId: OWNER_UID,
+      name: "Cappuccino Doble",
+      description: "Grano tostado chileno",
+      category: "Cafés",
+      priceClp: 3500,
+      available: true,
+      imageBase64: "data:image/jpeg;base64,PHOTO123",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Seed zone for order creation
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore().collection("restaurants").doc("rest_media").collection("delivery_zones").doc("z1").set({
+      restaurantId: "rest_media",
+      ownerId: OWNER_UID,
+      name: "Centro",
+      colorHex: "#6D28D9",
+      communes: "Providencia",
+      zoneType: "RADIUS",
+      vertices: [],
+      centerLat: -33.43,
+      centerLng: -70.61,
+      radiusMeters: 2000.0,
+      estimatedMinutes: 20,
+      priority: 1,
+      active: true,
+      temporarilyDisabled: false,
+      scheduleStart: "09:00",
+      scheduleEnd: "22:00",
+      createdAt: ts,
+      updatedAt: ts,
+    });
+  });
+
+  await assertSucceeds(
+    customerDb.collection("orders").doc("order_boleta").set({
+      customerId: CUSTOMER_UID,
+      customerName: "Camila",
+      restaurantId: "rest_media",
+      restaurantName: "Café Cordillera",
+      restaurantOwnerId: OWNER_UID,
+      items: [{ itemId: "item_1", name: "Cappuccino Doble", quantity: 2, unitPriceClp: 3500 }],
+      subtotalClp: 7000,
+      deliveryFeeClp: 1500,
+      totalClp: 8500,
+      commissionClp: 560,
+      zoneId: "z1",
+      zoneName: "Centro",
+      deliveryAddress: "Av. Nueva Providencia 1881",
+      deliveryCommune: "Providencia",
+      deliveryLat: -33.425,
+      deliveryLng: -70.612,
+      estimatedMinutes: 20,
+      status: "PENDING",
+      receiptFolio: "BOL-ORD001",
+      netAmountClp: 7143,
+      ivaClp: 1357,
+      paymentMethod: "WEBPAY_PLUS",
+      customerRut: "12.345.678-9",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+
+  // Invalid paymentMethod fails
+  await assertFails(
+    customerDb.collection("orders").doc("order_bad_pay").set({
+      customerId: CUSTOMER_UID,
+      customerName: "Camila",
+      restaurantId: "rest_media",
+      restaurantName: "Café Cordillera",
+      restaurantOwnerId: OWNER_UID,
+      items: [{ itemId: "item_1", name: "Cappuccino Doble", quantity: 1, unitPriceClp: 3500 }],
+      subtotalClp: 3500,
+      deliveryFeeClp: 1500,
+      totalClp: 5000,
+      commissionClp: 280,
+      zoneId: "z1",
+      zoneName: "Centro",
+      deliveryAddress: "Av. Nueva Providencia 1881",
+      deliveryCommune: "Providencia",
+      deliveryLat: -33.425,
+      deliveryLng: -70.612,
+      estimatedMinutes: 20,
+      status: "PENDING",
+      receiptFolio: "BOL-BADPAY",
+      netAmountClp: 4202,
+      ivaClp: 798,
+      paymentMethod: "CRYPTO_FAKE",
+      customerRut: "",
+      createdAt: ts,
+      updatedAt: ts,
+    })
+  );
+});
+

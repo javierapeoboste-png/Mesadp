@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,7 +18,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -25,13 +28,15 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeliveryDining
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +60,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -67,7 +73,9 @@ import com.example.model.DeliveryCoverageResult
 import com.example.model.MenuItem
 import com.example.model.Restaurant
 import com.example.model.UiState
+import com.example.ui.components.QrShareDialog
 import com.example.ui.map.MesaGoMapView
+import com.example.util.rememberBase64ImageBitmap
 import com.example.viewmodel.MesaGoViewModel
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -90,12 +98,17 @@ fun StorefrontScreen(
     val coverageResult by viewModel.storeCoverageResult.collectAsStateWithLifecycle()
     val isBusy by viewModel.isBusy.collectAsStateWithLifecycle()
 
+    val fallbackRestaurant by viewModel.selectedFallbackRestaurant.collectAsStateWithLifecycle()
     var showAddressPickerSheet by remember { mutableStateOf(false) }
     var showCartSheet by remember { mutableStateOf(false) }
+    var showQrDialog by remember { mutableStateOf(false) }
+    var showOpenByCodeDialog by remember { mutableStateOf(false) }
+    var storeCodeInput by remember { mutableStateOf("") }
     var searchFilter by remember { mutableStateOf("") }
 
     val restaurants = (restaurantsState as? UiState.Success)?.data.orEmpty()
     val selectedRestaurant = restaurants.firstOrNull { it.id == selectedRestaurantId }
+        ?: fallbackRestaurant?.takeIf { it.id == selectedRestaurantId }
 
     Column(modifier = Modifier.fillMaxSize()) {
         if (selectedRestaurant == null) {
@@ -106,17 +119,31 @@ fun StorefrontScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 item {
-                    OutlinedTextField(
-                        value = searchFilter,
-                        onValueChange = { searchFilter = it },
-                        placeholder = { Text("Buscar restaurantes, cocina o comuna...") },
-                        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("store_search_input")
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchFilter,
+                            onValueChange = { searchFilter = it },
+                            placeholder = { Text("Buscar restaurantes o comuna...") },
+                            leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                            singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("store_search_input")
+                        )
+                        OutlinedButton(
+                            onClick = { showOpenByCodeDialog = true },
+                            modifier = Modifier.height(54.dp)
+                        ) {
+                            Icon(Icons.Filled.QrCodeScanner, contentDescription = "Abrir por código", modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Código")
+                        }
+                    }
                 }
 
                 when (val state = restaurantsState) {
@@ -212,6 +239,7 @@ fun StorefrontScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                        val headerLogo = rememberBase64ImageBitmap(selectedRestaurant.logoBase64)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
@@ -225,6 +253,20 @@ fun StorefrontScreen(
                                     contentDescription = "Volver a restaurantes"
                                 )
                             }
+                            if (headerLogo != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Image(
+                                        bitmap = headerLogo,
+                                        contentDescription = selectedRestaurant.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(10.dp))
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = selectedRestaurant.name,
@@ -236,6 +278,15 @@ fun StorefrontScreen(
                                     text = "${selectedRestaurant.category} · ${selectedRestaurant.commune}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { showQrDialog = true },
+                                modifier = Modifier.testTag("store_qr_share_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.QrCode2,
+                                    contentDescription = "Compartir catálogo y QR"
                                 )
                             }
                         }
@@ -434,10 +485,13 @@ fun StorefrontScreen(
             val covered = cov as? DeliveryCoverageResult.Covered
             val deliveryFee = covered?.finalDeliveryFeeClp ?: 0
             val total = cartSubtotal + deliveryFee
+            var paymentMethod by remember { mutableStateOf("WEBPAY_PLUS") }
+            var customerRut by remember { mutableStateOf("") }
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -548,8 +602,34 @@ fun StorefrontScreen(
 
                 HorizontalDivider()
 
+                Text("Medio de pago (Boleta Electrónica):", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val methods = listOf(
+                        "WEBPAY_PLUS" to "Webpay Plus",
+                        "MERCADO_PAGO_CL" to "Mercado Pago",
+                        "FLOW_CL" to "Flow",
+                        "TRANSFERENCIA" to "Transferencia",
+                        "EFECTIVO" to "Efectivo"
+                    )
+                    items(methods) { (code, label) ->
+                        FilterChip(
+                            selected = paymentMethod == code,
+                            onClick = { paymentMethod = code },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = customerRut,
+                    onValueChange = { customerRut = it.take(20) },
+                    label = { Text("RUT para boleta (opcional, ej: 12.345.678-9)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Total a pagar", style = MaterialTheme.typography.titleLarge)
+                    Text("Total (IVA 19% incluido)", style = MaterialTheme.typography.titleLarge)
                     Text(
                         text = DeliveryZoneEngine.formatClp(total),
                         style = MaterialTheme.typography.titleLarge,
@@ -560,7 +640,11 @@ fun StorefrontScreen(
                 val canOrder = covered != null && covered.missingForMinOrderClp == 0 && !isBusy
                 Button(
                     onClick = {
-                        viewModel.placeOrder(selectedRestaurant) {
+                        viewModel.placeOrder(
+                            restaurant = selectedRestaurant,
+                            paymentMethod = paymentMethod,
+                            customerRut = customerRut
+                        ) {
                             showCartSheet = false
                             onOrderPlaced()
                         }
@@ -577,12 +661,57 @@ fun StorefrontScreen(
                             color = MaterialTheme.colorScheme.onPrimary
                         )
                     } else {
-                        Text("Confirmar Pedido (${DeliveryZoneEngine.formatClp(total)})")
+                        Text("Confirmar y Emitir Boleta (${DeliveryZoneEngine.formatClp(total)})")
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    if (showQrDialog && selectedRestaurant != null) {
+        QrShareDialog(
+            restaurant = selectedRestaurant,
+            onDismiss = { showQrDialog = false },
+            onInfoMessage = { viewModel.showInfoMessage(it) }
+        )
+    }
+
+    if (showOpenByCodeDialog) {
+        AlertDialog(
+            onDismissRequest = { showOpenByCodeDialog = false },
+            title = { Text("Abrir Tienda por Código o Link") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Pega el enlace compartido (mesago://tienda/...) o el código de la tienda para ver su catálogo online.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = storeCodeInput,
+                        onValueChange = { storeCodeInput = it },
+                        label = { Text("Código o URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.openStoreByCodeOrUri(storeCodeInput)
+                        showOpenByCodeDialog = false
+                        storeCodeInput = ""
+                    },
+                    enabled = storeCodeInput.trim().isNotEmpty()
+                ) {
+                    Text("Abrir Catálogo")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showOpenByCodeDialog = false }) { Text("Cancelar") }
+            }
+        )
     }
 }
 
@@ -841,18 +970,28 @@ private fun RestaurantDirectoryCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            val restLogo = rememberBase64ImageBitmap(restaurant.logoBase64)
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.size(54.dp)
+                modifier = Modifier.size(56.dp)
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Filled.Storefront,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(28.dp)
+                if (restLogo != null) {
+                    Image(
+                        bitmap = restLogo,
+                        contentDescription = "Logo ${restaurant.name}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
                     )
+                } else {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Filled.Storefront,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(28.dp)
+                        )
+                    }
                 }
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -905,6 +1044,7 @@ private fun StoreMenuItemCard(
     onAdd: () -> Unit,
     onRemove: () -> Unit
 ) {
+    val itemPhoto = rememberBase64ImageBitmap(item.imageBase64)
     Card(
         modifier = Modifier.fillMaxWidth(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -917,6 +1057,19 @@ private fun StoreMenuItemCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (itemPhoto != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.size(72.dp)
+                ) {
+                    Image(
+                        bitmap = itemPhoto,
+                        contentDescription = item.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = item.category.uppercase(),

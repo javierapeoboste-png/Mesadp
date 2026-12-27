@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -91,19 +92,34 @@ private data class NavDest(
 )
 
 class MainActivity : ComponentActivity() {
+    private var pendingDeepLinkState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        pendingDeepLinkState.value = intent?.dataString
         enableEdgeToEdge()
         setContent {
             MesaGoTheme {
-                MesaGoRoot()
+                MesaGoRoot(
+                    pendingDeepLink = pendingDeepLinkState.value,
+                    onConsumeDeepLink = { pendingDeepLinkState.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        pendingDeepLinkState.value = intent.dataString
     }
 }
 
 @Composable
-private fun MesaGoRoot() {
+private fun MesaGoRoot(
+    pendingDeepLink: String?,
+    onConsumeDeepLink: () -> Unit
+) {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -121,7 +137,9 @@ private fun MesaGoRoot() {
             MesaGoAuthenticatedShell(
                 currentUserId = user.uid,
                 currentUserEmail = user.email.orEmpty(),
-                currentUserName = user.displayName ?: "Usuario MESA GO"
+                currentUserName = user.displayName ?: "Usuario MESA GO",
+                pendingDeepLink = pendingDeepLink,
+                onConsumeDeepLink = onConsumeDeepLink
             )
         }
     }
@@ -132,7 +150,9 @@ private fun MesaGoRoot() {
 private fun MesaGoAuthenticatedShell(
     currentUserId: String,
     currentUserEmail: String,
-    currentUserName: String
+    currentUserName: String,
+    pendingDeepLink: String?,
+    onConsumeDeepLink: () -> Unit
 ) {
     val viewModel: MesaGoViewModel = viewModel(
         key = currentUserId,
@@ -161,6 +181,17 @@ private fun MesaGoAuthenticatedShell(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val actionMessage by viewModel.actionMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pendingDeepLink) {
+        val raw = pendingDeepLink
+        if (!raw.isNullOrBlank()) {
+            viewModel.openStoreByCodeOrUri(raw)
+            navController.navigate(MesaRoutes.STOREFRONT) {
+                launchSingleTop = true
+            }
+            onConsumeDeepLink()
+        }
+    }
 
     LaunchedEffect(actionMessage) {
         val msg = actionMessage

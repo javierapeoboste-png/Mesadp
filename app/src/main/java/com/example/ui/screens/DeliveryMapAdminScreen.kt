@@ -26,6 +26,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.CropSquare
+import androidx.compose.material.icons.filled.ChangeHistory
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Draw
 import androidx.compose.material.icons.filled.Edit
@@ -80,12 +83,33 @@ import com.example.model.RestaurantLocation
 import com.example.ui.map.MesaGoMapView
 import com.example.ui.theme.ZonePaletteColors
 import com.example.viewmodel.MesaGoViewModel
+import kotlin.math.abs
 
 private enum class MapEditMode {
     VIEW,
     SET_RESTAURANT_PIN,
     DRAW_POLYGON,
     PREVIEW_COVERAGE
+}
+
+private enum class DrawShapeStyle {
+    CORNER_POLYGON,
+    RECTANGLE_TWO_CORNERS
+}
+
+private fun buildRectangleFromCorners(a: GeoVertex, b: GeoVertex): List<GeoVertex> {
+    val minLat = minOf(a.lat, b.lat)
+    val maxLat = maxOf(a.lat, b.lat)
+    val minLng = minOf(a.lng, b.lng)
+    val maxLng = maxOf(a.lng, b.lng)
+    val safeMaxLat = if (abs(maxLat - minLat) < 0.0002) minLat + 0.001 else maxLat
+    val safeMaxLng = if (abs(maxLng - minLng) < 0.0002) minLng + 0.001 else maxLng
+    return listOf(
+        GeoVertex(safeMaxLat, minLng),
+        GeoVertex(safeMaxLat, safeMaxLng),
+        GeoVertex(minLat, safeMaxLng),
+        GeoVertex(minLat, minLng)
+    )
 }
 
 @Composable
@@ -102,8 +126,10 @@ fun DeliveryMapAdminScreen(
 
     var addressQuery by remember { mutableStateOf("") }
     var mapMode by remember { mutableStateOf(MapEditMode.VIEW) }
+    var drawStyle by remember { mutableStateOf(DrawShapeStyle.CORNER_POLYGON) }
     var isFullscreenMap by remember { mutableStateOf(false) }
     var drawingVertices by remember { mutableStateOf<List<GeoVertex>>(emptyList()) }
+    var redrawTargetZone by remember { mutableStateOf<DeliveryZone?>(null) }
     var selectedZoneId by remember { mutableStateOf<String?>(null) }
     var previewPoint by remember { mutableStateOf<GeoVertex?>(null) }
     var focusTarget by remember { mutableStateOf<Pair<Double, Double>?>(null) }
@@ -254,9 +280,11 @@ fun DeliveryMapAdminScreen(
                             if (mapMode == MapEditMode.DRAW_POLYGON) {
                                 mapMode = MapEditMode.VIEW
                                 drawingVertices = emptyList()
+                                redrawTargetZone = null
                             } else {
                                 mapMode = MapEditMode.DRAW_POLYGON
                                 drawingVertices = emptyList()
+                                redrawTargetZone = null
                             }
                         },
                         modifier = Modifier.testTag("draw_zone_button")
@@ -331,15 +359,63 @@ fun DeliveryMapAdminScreen(
                             }
 
                             MapEditMode.DRAW_POLYGON -> {
+                                val targetBase = redrawTargetZone
+                                if (targetBase != null) {
+                                    Text(
+                                        text = "Redibujando esquinas para: ${targetBase.name}",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = drawStyle == DrawShapeStyle.CORNER_POLYGON,
+                                        onClick = {
+                                            drawStyle = DrawShapeStyle.CORNER_POLYGON
+                                            drawingVertices = emptyList()
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.ChangeHistory, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("Triángulo / Polígono") }
+                                    )
+                                    FilterChip(
+                                        selected = drawStyle == DrawShapeStyle.RECTANGLE_TWO_CORNERS,
+                                        onClick = {
+                                            drawStyle = DrawShapeStyle.RECTANGLE_TWO_CORNERS
+                                            drawingVertices = emptyList()
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Filled.CropSquare, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        },
+                                        label = { Text("Rectángulo (2 esquinas)") }
+                                    )
+                                }
                                 Text(
-                                    "Toca el mapa para agregar vértices del polígono (${drawingVertices.size} puntos marcados, mínimo 3).",
+                                    text = if (drawStyle == DrawShapeStyle.CORNER_POLYGON) {
+                                        when (drawingVertices.size) {
+                                            0 -> "Toca Esquina 1 en el mapa para iniciar tu triángulo o polígono."
+                                            1 -> "1 esquina marcada. Toca Esquina 2 en el mapa."
+                                            2 -> "2 esquinas marcadas. Toca Esquina 3 para cerrar el triángulo."
+                                            3 -> "Triángulo listo (3 esquinas). Puedes guardar o tocar otra esquina."
+                                            else -> "Polígono con ${drawingVertices.size} esquinas marcadas."
+                                        }
+                                    } else {
+                                        when (drawingVertices.size) {
+                                            0 -> "Toca la primera esquina (ej: arriba izquierda) en el mapa."
+                                            1 -> "Esquina 1 fijada. Toca la esquina opuesta para trazar la zona rectangular."
+                                            else -> "Rectángulo trazado esquina a esquina (4 vértices listos)."
+                                        }
+                                    },
                                     style = MaterialTheme.typography.bodyMedium
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     OutlinedButton(
                                         onClick = {
-                                            if (drawingVertices.isNotEmpty()) {
-                                                drawingVertices = drawingVertices.dropLast(1)
+                                            drawingVertices = if (drawStyle == DrawShapeStyle.RECTANGLE_TWO_CORNERS) {
+                                                emptyList()
+                                            } else {
+                                                drawingVertices.dropLast(1)
                                             }
                                         },
                                         enabled = drawingVertices.isNotEmpty()
@@ -348,30 +424,54 @@ fun DeliveryMapAdminScreen(
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("Deshacer")
                                     }
+                                    OutlinedButton(
+                                        onClick = { drawingVertices = emptyList() },
+                                        enabled = drawingVertices.isNotEmpty()
+                                    ) {
+                                        Icon(Icons.Filled.Clear, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Limpiar")
+                                    }
                                     Button(
                                         onClick = {
                                             val avgLat = drawingVertices.map { it.lat }.average()
                                             val avgLng = drawingVertices.map { it.lng }.average()
-                                            editingZone = DeliveryZone(
-                                                restaurantId = restaurant.id,
-                                                name = "Zona ${zones.size + 1}",
-                                                colorHex = ZonePaletteColors[zones.size % ZonePaletteColors.size],
-                                                communes = location?.commune ?: restaurant.commune,
-                                                zoneType = "POLYGON",
-                                                vertices = drawingVertices,
-                                                centerLat = avgLat,
-                                                centerLng = avgLng,
-                                                radiusMeters = 0.0,
-                                                estimatedMinutes = 30,
-                                                priority = zones.size + 1
-                                            )
+                                            editingZone = if (targetBase != null) {
+                                                targetBase.copy(
+                                                    zoneType = "POLYGON",
+                                                    vertices = drawingVertices,
+                                                    centerLat = avgLat,
+                                                    centerLng = avgLng,
+                                                    radiusMeters = 0.0
+                                                )
+                                            } else {
+                                                DeliveryZone(
+                                                    restaurantId = restaurant.id,
+                                                    name = "Zona ${zones.size + 1}",
+                                                    colorHex = ZonePaletteColors[zones.size % ZonePaletteColors.size],
+                                                    communes = location?.commune ?: restaurant.commune,
+                                                    zoneType = "POLYGON",
+                                                    vertices = drawingVertices,
+                                                    centerLat = avgLat,
+                                                    centerLng = avgLng,
+                                                    radiusMeters = 0.0,
+                                                    estimatedMinutes = 30,
+                                                    priority = zones.size + 1
+                                                )
+                                            }
                                             showZoneEditorDialog = true
                                         },
                                         enabled = drawingVertices.size >= 3
                                     ) {
                                         Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Guardar Polígono")
+                                        Text(
+                                            when {
+                                                drawingVertices.size == 3 -> "Guardar Triángulo"
+                                                drawStyle == DrawShapeStyle.RECTANGLE_TWO_CORNERS && drawingVertices.size >= 4 -> "Guardar Rectángulo"
+                                                else -> "Guardar (${drawingVertices.size})"
+                                            }
+                                        )
                                     }
                                 }
                             }
@@ -448,7 +548,16 @@ fun DeliveryMapAdminScreen(
                             }
 
                             MapEditMode.DRAW_POLYGON -> {
-                                drawingVertices = drawingVertices + GeoVertex(lat, lng)
+                                val tapped = GeoVertex(lat, lng)
+                                drawingVertices = if (drawStyle == DrawShapeStyle.RECTANGLE_TWO_CORNERS) {
+                                    when (drawingVertices.size) {
+                                        0 -> listOf(tapped)
+                                        1 -> buildRectangleFromCorners(drawingVertices.first(), tapped)
+                                        else -> listOf(tapped)
+                                    }
+                                } else {
+                                    if (drawingVertices.size < 64) drawingVertices + tapped else drawingVertices
+                                }
                             }
 
                             MapEditMode.PREVIEW_COVERAGE -> {
@@ -555,6 +664,15 @@ fun DeliveryMapAdminScreen(
                                     onCheckedChange = { viewModel.toggleZoneActive(restaurant.id, zone, price) }
                                 )
                                 IconButton(onClick = {
+                                    redrawTargetZone = zone
+                                    drawingVertices = emptyList()
+                                    drawStyle = DrawShapeStyle.CORNER_POLYGON
+                                    mapMode = MapEditMode.DRAW_POLYGON
+                                    focusTarget = zone.centerLat to zone.centerLng
+                                }) {
+                                    Icon(Icons.Filled.Draw, contentDescription = "Redibujar esquinas de zona")
+                                }
+                                IconButton(onClick = {
                                     editingZone = zone
                                     showZoneEditorDialog = true
                                 }) {
@@ -583,6 +701,7 @@ fun DeliveryMapAdminScreen(
             onSave = { updatedZone, priceClp, minOrderClp ->
                 viewModel.saveDeliveryZone(restaurant.id, updatedZone, priceClp, minOrderClp)
                 drawingVertices = emptyList()
+                redrawTargetZone = null
                 mapMode = MapEditMode.VIEW
                 showZoneEditorDialog = false
             }
@@ -712,16 +831,23 @@ private fun ZoneEditorDialog(
                 }
 
                 Text("Color identificador:", style = MaterialTheme.typography.labelMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     ZonePaletteColors.forEach { hex ->
                         val c = Color(android.graphics.Color.parseColor(hex))
-                        Surface(
-                            onClick = { colorHex = hex },
-                            shape = CircleShape,
-                            color = c,
-                            border = if (colorHex == hex) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
-                            modifier = Modifier.size(34.dp)
-                        ) {}
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { colorHex = hex }
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = c,
+                                border = if (colorHex == hex) BorderStroke(3.dp, MaterialTheme.colorScheme.onSurface) else null,
+                                modifier = Modifier.size(34.dp)
+                            ) {}
+                        }
                     }
                 }
 

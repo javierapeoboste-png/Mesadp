@@ -26,7 +26,10 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
-        (request.auth.token.email == 'javierapeoboste@gmail.com' && request.auth.token.email_verified == true)
+        ('email' in request.auth.token &&
+         request.auth.token.email is string &&
+         request.auth.token.email.lower() == 'javierapeoboste@gmail.com' &&
+         request.auth.token.email_verified == true)
       );
     }
 
@@ -35,9 +38,12 @@ service cloud.firestore {
     }
 
     function isRestaurantOwner(restaurantId) {
-      return isSignedIn() &&
-        exists(/databases/$(database)/documents/restaurants/$(restaurantId)) &&
-        get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid;
+      return isSignedIn() && (
+        (exists(/databases/$(database)/documents/restaurants/$(restaurantId)) &&
+         get(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid) ||
+        (existsAfter(/databases/$(database)/documents/restaurants/$(restaurantId)) &&
+         getAfter(/databases/$(database)/documents/restaurants/$(restaurantId)).data.ownerId == request.auth.uid)
+      );
     }
 
     function isValidUserProfile(data) {
@@ -68,7 +74,8 @@ service cloud.firestore {
              data.subscriptionPlanId in ['BASIC', 'PRO', 'PREMIUM'] &&
              data.subscriptionStatus in ['ACTIVE', 'PENDING', 'PAST_DUE'] &&
              data.commissionRatePct is number && data.commissionRatePct >= 0.0 && data.commissionRatePct <= 35.0 &&
-             data.active is bool;
+             data.active is bool &&
+             (!('logoBase64' in data) || (data.logoBase64 is string && data.logoBase64.size() <= 160000));
     }
 
     function isValidRestaurantLocation(data, restaurantId) {
@@ -127,7 +134,8 @@ service cloud.firestore {
              data.description is string && data.description.size() <= 300 &&
              data.category is string && data.category.size() >= 2 && data.category.size() <= 40 &&
              data.priceClp is int && data.priceClp >= 100 && data.priceClp <= 500000 &&
-             data.available is bool;
+             data.available is bool &&
+             (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 160000));
     }
 
     function isValidOrder(data) {
@@ -148,7 +156,12 @@ service cloud.firestore {
              data.deliveryLat is number && data.deliveryLat >= -90.0 && data.deliveryLat <= 90.0 &&
              data.deliveryLng is number && data.deliveryLng >= -180.0 && data.deliveryLng <= 180.0 &&
              data.estimatedMinutes is int && data.estimatedMinutes >= 5 && data.estimatedMinutes <= 180 &&
-             data.status in ['PENDING', 'CONFIRMED', 'PREPARING', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'];
+             data.status in ['PENDING', 'CONFIRMED', 'PREPARING', 'ON_THE_WAY', 'DELIVERED', 'CANCELLED'] &&
+             (!('receiptFolio' in data) || (data.receiptFolio is string && data.receiptFolio.size() <= 40)) &&
+             (!('netAmountClp' in data) || (data.netAmountClp is int && data.netAmountClp >= 0 && data.netAmountClp <= 6000000)) &&
+             (!('ivaClp' in data) || (data.ivaClp is int && data.ivaClp >= 0 && data.ivaClp <= 2000000)) &&
+             (!('paymentMethod' in data) || data.paymentMethod in ['WEBPAY_PLUS', 'MERCADO_PAGO_CL', 'FLOW_CL', 'TRANSFERENCIA', 'EFECTIVO']) &&
+             (!('customerRut' in data) || (data.customerRut is string && data.customerRut.size() <= 20));
     }
 
     function isValidSubscriptionPlan(data) {
@@ -232,16 +245,16 @@ service cloud.firestore {
     // 3. Multi-tenant Restaurants & nested delivery/menu collections
     match /restaurants/{restaurantId} {
       allow get: if isSignedIn() && isValidId(restaurantId) &&
-                    (existing().active == true || existing().ownerId == request.auth.uid || isAdmin());
+                    (isAdmin() || resource == null || existing().active == true || existing().ownerId == request.auth.uid);
 
       allow list: if isSignedIn() &&
-                     (existing().active == true || existing().ownerId == request.auth.uid || isAdmin());
+                     (isAdmin() || existing().active == true || existing().ownerId == request.auth.uid);
 
       allow create: if isSignedIn() &&
                        isValidId(restaurantId) &&
                        incoming().ownerId == request.auth.uid &&
                        incoming().keys().hasAll(['ownerId', 'name', 'category', 'description', 'phone', 'address', 'commune', 'subscriptionPlanId', 'subscriptionStatus', 'commissionRatePct', 'active', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['ownerId', 'name', 'category', 'description', 'phone', 'address', 'commune', 'subscriptionPlanId', 'subscriptionStatus', 'commissionRatePct', 'active', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['ownerId', 'name', 'category', 'description', 'phone', 'address', 'commune', 'subscriptionPlanId', 'subscriptionStatus', 'commissionRatePct', 'active', 'logoBase64', 'createdAt', 'updatedAt']) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
                        isValidRestaurant(incoming());
@@ -257,7 +270,7 @@ service cloud.firestore {
                           incoming().commissionRatePct == existing().commissionRatePct &&
                           incoming().diff(existing()).affectedKeys().hasOnly([
                             'name', 'category', 'description', 'phone', 'address', 'commune',
-                            'subscriptionPlanId', 'subscriptionStatus', 'active', 'updatedAt'
+                            'subscriptionPlanId', 'subscriptionStatus', 'active', 'logoBase64', 'updatedAt'
                           ])) ||
                          isAdmin()
                        );
@@ -266,8 +279,9 @@ service cloud.firestore {
                        (existing().ownerId == request.auth.uid || isAdmin());
 
       match /restaurant_locations/{locationId} {
-        allow get: if isSignedIn() && isValidId(locationId) && existing().restaurantId == restaurantId;
-        allow list: if isSignedIn() && existing().restaurantId == restaurantId;
+        allow get: if isSignedIn() && isValidId(locationId) &&
+                      (isAdmin() || resource == null || existing().restaurantId == restaurantId);
+        allow list: if isSignedIn() && (isAdmin() || existing().restaurantId == restaurantId);
 
         allow create: if isSignedIn() &&
                          isValidId(locationId) &&
@@ -298,9 +312,9 @@ service cloud.firestore {
 
       match /delivery_zones/{zoneId} {
         allow get: if isSignedIn() && isValidId(zoneId) &&
-                      (existing().active == true || existing().ownerId == request.auth.uid || isAdmin());
+                      (isAdmin() || resource == null || existing().active == true || existing().ownerId == request.auth.uid);
         allow list: if isSignedIn() &&
-                       (existing().restaurantId == restaurantId || existing().ownerId == request.auth.uid || isAdmin());
+                       (isAdmin() || existing().restaurantId == restaurantId || existing().ownerId == request.auth.uid);
 
         allow create: if isSignedIn() &&
                          isValidId(zoneId) &&
@@ -345,8 +359,9 @@ service cloud.firestore {
       }
 
       match /delivery_zone_prices/{priceId} {
-        allow get: if isSignedIn() && isValidId(priceId) && existing().restaurantId == restaurantId;
-        allow list: if isSignedIn() && existing().restaurantId == restaurantId;
+        allow get: if isSignedIn() && isValidId(priceId) &&
+                      (isAdmin() || resource == null || existing().restaurantId == restaurantId);
+        allow list: if isSignedIn() && (isAdmin() || existing().restaurantId == restaurantId);
 
         allow create: if isSignedIn() &&
                          isValidId(priceId) &&
@@ -377,8 +392,9 @@ service cloud.firestore {
       }
 
       match /delivery_settings/{settingId} {
-        allow get: if isSignedIn() && isValidId(settingId) && existing().restaurantId == restaurantId;
-        allow list: if isSignedIn() && existing().restaurantId == restaurantId;
+        allow get: if isSignedIn() && isValidId(settingId) &&
+                      (isAdmin() || resource == null || existing().restaurantId == restaurantId);
+        allow list: if isSignedIn() && (isAdmin() || existing().restaurantId == restaurantId);
 
         allow create: if isSignedIn() &&
                          isValidId(settingId) &&
@@ -408,15 +424,16 @@ service cloud.firestore {
       }
 
       match /menu_items/{itemId} {
-        allow get: if isSignedIn() && isValidId(itemId) && existing().restaurantId == restaurantId;
+        allow get: if isSignedIn() && isValidId(itemId) &&
+                      (isAdmin() || resource == null || existing().restaurantId == restaurantId);
         allow list: if isSignedIn() &&
-                       (existing().restaurantId == restaurantId || existing().ownerId == request.auth.uid || isAdmin());
+                       (isAdmin() || existing().restaurantId == restaurantId || existing().ownerId == request.auth.uid);
 
         allow create: if isSignedIn() &&
                          isValidId(itemId) &&
                          incoming().ownerId == request.auth.uid &&
                          incoming().keys().hasAll(['restaurantId', 'ownerId', 'name', 'description', 'category', 'priceClp', 'available', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['restaurantId', 'ownerId', 'name', 'description', 'category', 'priceClp', 'available', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['restaurantId', 'ownerId', 'name', 'description', 'category', 'priceClp', 'available', 'imageBase64', 'createdAt', 'updatedAt']) &&
                          isValidTimestamp(incoming().createdAt) &&
                          isValidTimestamp(incoming().updatedAt) &&
                          isValidMenuItem(incoming(), restaurantId) &&
@@ -431,7 +448,7 @@ service cloud.firestore {
                             incoming().ownerId == existing().ownerId &&
                             incoming().restaurantId == existing().restaurantId &&
                             incoming().createdAt == existing().createdAt &&
-                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'priceClp', 'available', 'updatedAt'])) ||
+                            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'category', 'priceClp', 'available', 'imageBase64', 'updatedAt'])) ||
                            isAdmin()
                          );
 
@@ -443,9 +460,9 @@ service cloud.firestore {
     // 4. Orders
     match /orders/{orderId} {
       allow get: if isSignedIn() && isValidId(orderId) &&
-                    (existing().customerId == request.auth.uid || existing().restaurantOwnerId == request.auth.uid || isAdmin());
+                    (isAdmin() || (resource != null && (existing().customerId == request.auth.uid || existing().restaurantOwnerId == request.auth.uid)));
       allow list: if isSignedIn() &&
-                     (existing().customerId == request.auth.uid || existing().restaurantOwnerId == request.auth.uid || isAdmin());
+                     (isAdmin() || existing().customerId == request.auth.uid || existing().restaurantOwnerId == request.auth.uid);
 
       allow create: if isSignedIn() &&
                        isValidId(orderId) &&
@@ -461,7 +478,9 @@ service cloud.firestore {
                          'customerId', 'customerName', 'restaurantId', 'restaurantName', 'restaurantOwnerId',
                          'items', 'subtotalClp', 'deliveryFeeClp', 'totalClp', 'commissionClp',
                          'zoneId', 'zoneName', 'deliveryAddress', 'deliveryCommune',
-                         'deliveryLat', 'deliveryLng', 'estimatedMinutes', 'status', 'createdAt', 'updatedAt'
+                         'deliveryLat', 'deliveryLng', 'estimatedMinutes', 'status',
+                         'receiptFolio', 'netAmountClp', 'ivaClp', 'paymentMethod', 'customerRut',
+                         'createdAt', 'updatedAt'
                        ]) &&
                        isValidTimestamp(incoming().createdAt) &&
                        isValidTimestamp(incoming().updatedAt) &&
@@ -494,8 +513,9 @@ service cloud.firestore {
 
     // 5. Subscription Plans
     match /subscription_plans/{planId} {
-      allow get: if isSignedIn() && isValidId(planId) && (existing().active == true || isAdmin());
-      allow list: if isSignedIn() && (existing().active == true || isAdmin());
+      allow get: if isSignedIn() && isValidId(planId) &&
+                    (isAdmin() || resource == null || existing().active == true);
+      allow list: if isSignedIn() && (isAdmin() || existing().active == true);
 
       allow create: if isAdmin() &&
                        isValidId(planId) &&

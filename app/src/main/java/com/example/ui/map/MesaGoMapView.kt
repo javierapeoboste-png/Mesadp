@@ -1,7 +1,13 @@
 package com.example.ui.map
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.graphics.drawable.BitmapDrawable
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -25,6 +31,39 @@ import org.osmdroid.views.overlay.Marker
 import org.osmdroid.views.overlay.Polygon
 import org.osmdroid.views.overlay.Polyline
 import java.io.File
+
+private fun createCornerBadgeDrawable(
+    context: Context,
+    number: Int,
+    accentColor: Int
+): BitmapDrawable {
+    val density = context.resources.displayMetrics.density.coerceAtLeast(1f)
+    val sizePx = (28f * density).toInt().coerceAtLeast(48)
+    val bmp = Bitmap.createBitmap(sizePx, sizePx, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = sizePx / 2f
+    val cy = sizePx / 2f
+    val radius = (sizePx / 2f) - (2f * density)
+
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 2.5f * density
+    }
+    val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 13f * density
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+
+    canvas.drawCircle(cx, cy, radius, fillPaint)
+    canvas.drawCircle(cx, cy, radius, borderPaint)
+    val textY = cy - (textPaint.descent() + textPaint.ascent()) / 2f
+    canvas.drawText(number.toString(), cx, textY, textPaint)
+    return BitmapDrawable(context.resources, bmp)
+}
 
 @Composable
 fun MesaGoMapView(
@@ -93,7 +132,7 @@ fun MesaGoMapView(
 
             view.overlays.clear()
 
-            // 1. Tap receiver (bottom overlay so markers/polygons stay responsive, or handles empty taps)
+            // 1. Tap receiver
             val eventsOverlay = MapEventsOverlay(object : MapEventsReceiver {
                 override fun singleTapConfirmedHelper(p: GeoPoint?): Boolean {
                     if (p != null) {
@@ -182,16 +221,16 @@ fun MesaGoMapView(
                 }
             }
 
-            // 4. Live Polygon Drawing preview
+            // 4. Live Corner-to-Corner Polygon / Triangle / Rectangle Drawing preview
             if (drawingVertices.isNotEmpty()) {
+                val previewColor = runCatching { Color.parseColor(previewColorHex) }
+                    .getOrDefault(Color.parseColor("#6D28D9"))
                 val pts = drawingVertices.map { GeoPoint(it.lat, it.lng) }
                 if (pts.size >= 3) {
-                    val previewColor = runCatching { Color.parseColor(previewColorHex) }
-                        .getOrDefault(Color.parseColor("#6D28D9"))
                     val draftPoly = Polygon(view).apply {
                         points = pts
                         fillPaint.color = Color.argb(
-                            80,
+                            88,
                             Color.red(previewColor),
                             Color.green(previewColor),
                             Color.blue(previewColor)
@@ -203,18 +242,19 @@ fun MesaGoMapView(
                 } else if (pts.size == 2) {
                     val line = Polyline(view).apply {
                         setPoints(pts)
-                        outlinePaint.color = Color.parseColor("#5B21B6")
-                        outlinePaint.strokeWidth = 6f
+                        outlinePaint.color = previewColor
+                        outlinePaint.strokeWidth = 7f
                     }
                     view.overlays.add(line)
                 }
                 drawingVertices.forEachIndexed { idx, v ->
-                    val vertexMarker = Marker(view).apply {
+                    val cornerMarker = Marker(view).apply {
                         position = GeoPoint(v.lat, v.lng)
-                        title = "Vértice ${idx + 1}"
+                        title = "Esquina ${idx + 1}"
+                        icon = createCornerBadgeDrawable(context, idx + 1, previewColor)
                         setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
                     }
-                    view.overlays.add(vertexMarker)
+                    view.overlays.add(cornerMarker)
                 }
             }
 

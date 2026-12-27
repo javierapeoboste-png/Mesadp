@@ -244,10 +244,52 @@ class MesaGoViewModel(
         _actionMessage.value = null
     }
 
+    private val _selectedFallbackRestaurant = MutableStateFlow<Restaurant?>(null)
+    val selectedFallbackRestaurant: StateFlow<Restaurant?> = _selectedFallbackRestaurant.asStateFlow()
+
     fun selectStoreRestaurant(restaurantId: String?) {
         if (_selectedStoreRestaurantId.value != restaurantId) {
             _selectedStoreRestaurantId.value = restaurantId
             _cartItems.value = emptyList()
+            if (restaurantId == null) {
+                _selectedFallbackRestaurant.value = null
+            }
+        }
+    }
+
+    fun openStoreByCodeOrUri(rawInput: String) {
+        val cleaned = rawInput.trim()
+            .removePrefix("mesago://tienda/")
+            .removePrefix("https://mesago.app/tienda/")
+            .removePrefix("http://mesago.app/tienda/")
+            .substringBefore("?")
+            .trim('/')
+        if (cleaned.isBlank()) {
+            _actionMessage.value = "Ingresa un código o enlace de tienda válido."
+            return
+        }
+        viewModelScope.launch {
+            val activeList = (activeRestaurants.value as? UiState.Success)?.data.orEmpty()
+            val localMatch = activeList.firstOrNull { it.id.equals(cleaned, ignoreCase = false) }
+            if (localMatch != null) {
+                _selectedFallbackRestaurant.value = localMatch
+                selectStoreRestaurant(localMatch.id)
+                return@launch
+            }
+            _isBusy.value = true
+            val res = repository.getRestaurantById(cleaned)
+            _isBusy.value = false
+            res.onSuccess { rest ->
+                if (rest != null) {
+                    _selectedFallbackRestaurant.value = rest
+                    selectStoreRestaurant(rest.id)
+                    _actionMessage.value = "Catálogo cargado: ${rest.name}"
+                } else {
+                    _actionMessage.value = "No se encontró ninguna tienda con el código \"$cleaned\"."
+                }
+            }.onFailure {
+                _actionMessage.value = "No se pudo abrir la tienda \"$cleaned\"."
+            }
         }
     }
 
@@ -343,7 +385,12 @@ class MesaGoViewModel(
         _customerDeliveryAddress.value = address
     }
 
-    fun placeOrder(restaurant: Restaurant, onOrderCreated: (String) -> Unit) {
+    fun placeOrder(
+        restaurant: Restaurant,
+        paymentMethod: String = "WEBPAY_PLUS",
+        customerRut: String = "",
+        onOrderCreated: (String) -> Unit
+    ) {
         val addr = _customerDeliveryAddress.value
         if (addr == null) {
             _actionMessage.value = "Selecciona una dirección de entrega en el mapa antes de confirmar."
@@ -370,12 +417,15 @@ class MesaGoViewModel(
                 deliveryAddress = addr.formattedAddress,
                 deliveryCommune = addr.commune,
                 deliveryLat = addr.lat,
-                deliveryLng = addr.lng
+                deliveryLng = addr.lng,
+                paymentMethod = paymentMethod,
+                customerRut = customerRut
             )
             _isBusy.value = false
             res.onSuccess { orderId ->
                 _cartItems.value = emptyList()
-                _actionMessage.value = "Pedido confirmado con éxito (#${orderId.take(6).uppercase()})"
+                val folio = "BOL-${orderId.take(6).uppercase()}"
+                _actionMessage.value = "Pedido confirmado · Boleta $folio generada"
                 onOrderCreated(orderId)
             }.onFailure { err ->
                 _actionMessage.value = err.message ?: "No se pudo confirmar el pedido"
@@ -400,11 +450,12 @@ class MesaGoViewModel(
         address: String,
         commune: String,
         lat: Double,
-        lng: Double
+        lng: Double,
+        logoBase64: String = ""
     ) {
         viewModelScope.launch {
             _isBusy.value = true
-            val res = repository.createRestaurant(name, category, description, phone, address, commune, lat, lng)
+            val res = repository.createRestaurant(name, category, description, phone, address, commune, lat, lng, logoBase64)
             _isBusy.value = false
             res.onSuccess { newId ->
                 _selectedOwnerRestaurantId.value = newId
@@ -412,6 +463,19 @@ class MesaGoViewModel(
                 _actionMessage.value = "Restaurante creado y ubicado en el mapa."
             }.onFailure {
                 _actionMessage.value = it.localizedMessage ?: "Error creando restaurante"
+            }
+        }
+    }
+
+    fun updateRestaurantLogo(restaurantId: String, logoBase64: String) {
+        viewModelScope.launch {
+            _isBusy.value = true
+            val res = repository.updateRestaurantLogo(restaurantId, logoBase64)
+            _isBusy.value = false
+            res.onSuccess {
+                _actionMessage.value = if (logoBase64.isBlank()) "Logo eliminado." else "Logo del restaurante actualizado."
+            }.onFailure {
+                _actionMessage.value = it.localizedMessage ?: "Error actualizando logo"
             }
         }
     }

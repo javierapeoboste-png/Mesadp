@@ -2,7 +2,11 @@ package com.example.ui.screens
 
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,13 +29,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddBusiness
+import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.RestaurantMenu
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -59,6 +66,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +80,9 @@ import com.example.model.PlatformSettings
 import com.example.model.Restaurant
 import com.example.model.SubscriptionPlan
 import com.example.model.UiState
+import com.example.ui.components.QrShareDialog
+import com.example.util.ImageUtils
+import com.example.util.rememberBase64ImageBitmap
 import com.example.viewmodel.MesaGoViewModel
 
 @Composable
@@ -87,7 +99,9 @@ fun RestaurantAdminScreen(
     val plansState by viewModel.subscriptionPlans.collectAsStateWithLifecycle()
     val platformSettingsState by viewModel.platformSettings.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
     var showCreateRestaurantDialog by remember { mutableStateOf(false) }
+    var showQrShareDialog by remember { mutableStateOf(false) }
     var selectedTabIndex by remember { mutableIntStateOf(0) }
 
     val restaurants = (ownerRestaurantsState as? UiState.Success)?.data.orEmpty()
@@ -97,6 +111,17 @@ fun RestaurantAdminScreen(
         }
     }
     val activeRestaurant = restaurants.firstOrNull { it.id == selectedOwnerRestId } ?: restaurants.firstOrNull()
+
+    val logoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val rest = activeRestaurant ?: return@rememberLauncherForActivityResult
+        if (uri != null) {
+            ImageUtils.encodeUriToBase64Jpeg(context, uri, maxDimensionPx = 380)
+                .onSuccess { base64 -> viewModel.updateRestaurantLogo(rest.id, base64) }
+                .onFailure { viewModel.showInfoMessage("No se pudo procesar la imagen del logo.") }
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Multi-tenant Restaurant Switcher Bar
@@ -178,6 +203,73 @@ fun RestaurantAdminScreen(
                 }
             }
         } else {
+            // Brand Logo & QR Online Catalog Bar
+            val logoBmp = rememberBase64ImageBitmap(activeRestaurant.logoBase64)
+            Surface(
+                tonalElevation = 2.dp,
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        onClick = {
+                            logoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("restaurant_logo_picker_button")
+                    ) {
+                        if (logoBmp != null) {
+                            Image(
+                                bitmap = logoBmp,
+                                contentDescription = "Cambiar logo del restaurante",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    Icons.Filled.AddPhotoAlternate,
+                                    contentDescription = "Subir logo",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = activeRestaurant.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (logoBmp == null) "Toca el ícono para subir tu logo" else "Logo activo · Toca para cambiar",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { showQrShareDialog = true },
+                        modifier = Modifier.testTag("share_catalog_qr_button")
+                    ) {
+                        Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("QR y Link")
+                    }
+                }
+            }
+
             val tabs = listOf(
                 "Mapa y Zonas" to Icons.Filled.Map,
                 "Menú Digital" to Icons.Filled.RestaurantMenu,
@@ -224,10 +316,19 @@ fun RestaurantAdminScreen(
         CreateRestaurantDialog(
             viewModel = viewModel,
             onDismiss = { showCreateRestaurantDialog = false },
-            onCreate = { name, category, desc, phone, address, commune, lat, lng ->
-                viewModel.createRestaurant(name, category, desc, phone, address, commune, lat, lng)
+            onCreate = { name, category, desc, phone, address, commune, lat, lng, logoBase64 ->
+                viewModel.createRestaurant(name, category, desc, phone, address, commune, lat, lng, logoBase64)
                 showCreateRestaurantDialog = false
             }
+        )
+    }
+
+    val qrTarget = activeRestaurant
+    if (showQrShareDialog && qrTarget != null) {
+        QrShareDialog(
+            restaurant = qrTarget,
+            onDismiss = { showQrShareDialog = false },
+            onInfoMessage = { viewModel.showInfoMessage(it) }
         )
     }
 }
@@ -268,18 +369,42 @@ private fun RestaurantMenuTab(
                 }
             } else {
                 items(menuItems, key = { it.id }) { item ->
+                    val itemBmp = rememberBase64ImageBitmap(item.imageBase64)
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                modifier = Modifier.size(56.dp)
+                            ) {
+                                if (itemBmp != null) {
+                                    Image(
+                                        bitmap = itemBmp,
+                                        contentDescription = item.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            Icons.Filled.RestaurantMenu,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 Text(item.name, style = MaterialTheme.typography.titleMedium)
                                 if (item.description.isNotBlank()) {
-                                    Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text(
                                     DeliveryZoneEngine.formatClp(item.priceClp),
@@ -467,8 +592,9 @@ private fun RestaurantSubscriptionTab(
 private fun CreateRestaurantDialog(
     viewModel: MesaGoViewModel,
     onDismiss: () -> Unit,
-    onCreate: (String, String, String, String, String, String, Double, Double) -> Unit
+    onCreate: (String, String, String, String, String, String, Double, Double, String) -> Unit
 ) {
+    val context = LocalContext.current
     val suggestions by viewModel.geocodeSuggestions.collectAsStateWithLifecycle()
     val isGeocoding by viewModel.isGeocoding.collectAsStateWithLifecycle()
 
@@ -480,6 +606,18 @@ private fun CreateRestaurantDialog(
     var commune by remember { mutableStateOf("Providencia") }
     var lat by remember { mutableStateOf(-33.4372) }
     var lng by remember { mutableStateOf(-70.6506) }
+    var logoBase64 by remember { mutableStateOf("") }
+
+    val picker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            ImageUtils.encodeUriToBase64Jpeg(context, uri, maxDimensionPx = 380)
+                .onSuccess { logoBase64 = it }
+                .onFailure { viewModel.showInfoMessage("No se pudo cargar el logo.") }
+        }
+    }
+    val previewLogo = rememberBase64ImageBitmap(logoBase64)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -489,6 +627,39 @@ private fun CreateRestaurantDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(56.dp)
+                    ) {
+                        if (previewLogo != null) {
+                            Image(
+                                bitmap = previewLogo,
+                                contentDescription = "Logo del restaurante",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                    ) {
+                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (previewLogo == null) "Subir Logo" else "Cambiar Logo")
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -571,7 +742,7 @@ private fun CreateRestaurantDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onCreate(name, category, description, phone, address, commune, lat, lng) },
+                onClick = { onCreate(name, category, description, phone, address, commune, lat, lng, logoBase64) },
                 enabled = name.trim().length >= 2 && address.trim().length >= 2 && commune.trim().length >= 2
             ) {
                 Text("Crear Local")
@@ -589,16 +760,73 @@ private fun MenuItemDialog(
     onDismiss: () -> Unit,
     onSave: (MenuItem) -> Unit
 ) {
+    val context = LocalContext.current
     var name by remember { mutableStateOf(initial.name) }
     var description by remember { mutableStateOf(initial.description) }
     var category by remember { mutableStateOf(initial.category) }
     var priceText by remember { mutableStateOf(initial.priceClp.toString()) }
+    var imageBase64 by remember { mutableStateOf(initial.imageBase64) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            ImageUtils.encodeUriToBase64Jpeg(context, uri, maxDimensionPx = 440)
+                .onSuccess { imageBase64 = it }
+        }
+    }
+    val photoBmp = rememberBase64ImageBitmap(imageBase64)
 
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (initial.id.isBlank()) "Nuevo Plato" else "Editar Plato") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        if (photoBmp != null) {
+                            Image(
+                                bitmap = photoBmp,
+                                contentDescription = "Foto del producto",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(Icons.Filled.RestaurantMenu, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = {
+                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                        ) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (photoBmp == null) "Subir Foto" else "Cambiar Foto")
+                        }
+                        if (imageBase64.isNotBlank()) {
+                            TextButton(onClick = { imageBase64 = "" }) {
+                                Text("Quitar foto")
+                            }
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -638,7 +866,8 @@ private fun MenuItemDialog(
                             name = name.trim(),
                             description = description.trim(),
                             category = category.trim(),
-                            priceClp = price
+                            priceClp = price,
+                            imageBase64 = imageBase64
                         )
                     )
                 },

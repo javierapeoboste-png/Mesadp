@@ -54,6 +54,7 @@ data class Restaurant(
     val subscriptionStatus: String = "ACTIVE",
     val commissionRatePct: Double = 8.0,
     val active: Boolean = true,
+    val logoBase64: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -144,6 +145,7 @@ data class MenuItem(
     val category: String = "Principales",
     val priceClp: Int = 5990,
     val available: Boolean = true,
+    val imageBase64: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -179,6 +181,11 @@ data class Order(
     val deliveryLng: Double = 0.0,
     val estimatedMinutes: Int = 30,
     val status: String = "PENDING",
+    val receiptFolio: String = "",
+    val netAmountClp: Int = 0,
+    val ivaClp: Int = 0,
+    val paymentMethod: String = "WEBPAY_PLUS",
+    val customerRut: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
