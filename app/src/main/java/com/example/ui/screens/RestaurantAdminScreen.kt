@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,7 +64,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,9 +104,11 @@ fun RestaurantAdminScreen(
     val platformSettingsState by viewModel.platformSettings.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var showCreateRestaurantDialog by remember { mutableStateOf(false) }
     var showQrShareDialog by remember { mutableStateOf(false) }
     var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var isProcessingLogo by remember { mutableStateOf(false) }
 
     val restaurants = (ownerRestaurantsState as? UiState.Success)?.data.orEmpty()
     LaunchedEffect(restaurants) {
@@ -111,15 +117,23 @@ fun RestaurantAdminScreen(
         }
     }
     val activeRestaurant = restaurants.firstOrNull { it.id == selectedOwnerRestId } ?: restaurants.firstOrNull()
+    val latestActiveRestaurant by rememberUpdatedState(activeRestaurant)
 
-    val logoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        val rest = activeRestaurant ?: return@rememberLauncherForActivityResult
-        if (uri != null) {
-            ImageUtils.encodeUriToBase64Jpeg(context, uri, maxDimensionPx = 380)
-                .onSuccess { base64 -> viewModel.updateRestaurantLogo(rest.id, base64) }
-                .onFailure { viewModel.showInfoMessage("No se pudo procesar la imagen del logo.") }
+    val launchLogoPicker = rememberSafeImagePicker { uri ->
+        val rest = latestActiveRestaurant ?: return@rememberSafeImagePicker
+        coroutineScope.launch {
+            isProcessingLogo = true
+            try {
+                ImageUtils.encodeUriToBase64JpegAsync(context, uri, maxDimensionPx = 380)
+                    .onSuccess { base64 -> viewModel.updateRestaurantLogo(rest.id, base64) }
+                    .onFailure { err ->
+                        viewModel.showInfoMessage(
+                            "No se pudo procesar el logo: ${err.localizedMessage ?: "formato no soportado"}"
+                        )
+                    }
+            } finally {
+                isProcessingLogo = false
+            }
         }
     }
 
@@ -215,34 +229,41 @@ fun RestaurantAdminScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Surface(
-                        onClick = {
-                            logoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
+                        onClick = { if (!isProcessingLogo) launchLogoPicker() },
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("restaurant_logo_picker_button")
                     ) {
-                        if (logoBmp != null) {
-                            Image(
-                                bitmap = logoBmp,
-                                contentDescription = "Cambiar logo del restaurante",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    Icons.Filled.AddPhotoAlternate,
-                                    contentDescription = "Subir logo",
-                                    tint = MaterialTheme.colorScheme.primary
+                        when {
+                            isProcessingLogo -> {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                }
+                            }
+                            logoBmp != null -> {
+                                Image(
+                                    bitmap = logoBmp,
+                                    contentDescription = "Cambiar logo del restaurante",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
                                 )
+                            }
+                            else -> {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        Icons.Filled.AddPhotoAlternate,
+                                        contentDescription = "Subir logo",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
                             }
                         }
                     }
@@ -254,18 +275,39 @@ fun RestaurantAdminScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = if (logoBmp == null) "Toca el ícono para subir tu logo" else "Logo activo · Toca para cambiar",
+                            text = when {
+                                isProcessingLogo -> "Procesando imagen..."
+                                logoBmp == null -> "Sin logo · Sube tu imagen"
+                                else -> "Logo activo"
+                            },
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (isProcessingLogo) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     OutlinedButton(
-                        onClick = { showQrShareDialog = true },
-                        modifier = Modifier.testTag("share_catalog_qr_button")
+                        onClick = launchLogoPicker,
+                        enabled = !isProcessingLogo,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("restaurant_logo_upload_button")
                     ) {
-                        Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("QR y Link")
+                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (isProcessingLogo) "..." else "Logo", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = { showQrShareDialog = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("share_catalog_qr_button")
+                    ) {
+                        Icon(Icons.Filled.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("QR y Link", maxLines = 1)
                     }
                 }
             }
@@ -339,8 +381,35 @@ private fun RestaurantMenuTab(
     restaurant: Restaurant,
     menuItems: List<MenuItem>
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var editingItem by remember { mutableStateOf<MenuItem?>(null) }
     var showEditor by remember { mutableStateOf(false) }
+    var quickPhotoTarget by remember { mutableStateOf<MenuItem?>(null) }
+    var processingItemId by remember { mutableStateOf<String?>(null) }
+    val latestRestaurantId by rememberUpdatedState(restaurant.id)
+
+    val launchQuickPhotoPicker = rememberSafeImagePicker { uri ->
+        val target = quickPhotoTarget ?: return@rememberSafeImagePicker
+        val restId = latestRestaurantId
+        coroutineScope.launch {
+            processingItemId = target.id
+            try {
+                ImageUtils.encodeUriToBase64JpegAsync(context, uri, maxDimensionPx = 440)
+                    .onSuccess { base64 ->
+                        viewModel.saveMenuItem(restId, target.copy(imageBase64 = base64))
+                    }
+                    .onFailure { err ->
+                        viewModel.showInfoMessage(
+                            "No se pudo procesar la foto: ${err.localizedMessage ?: "formato no soportado"}"
+                        )
+                    }
+            } finally {
+                processingItemId = null
+                quickPhotoTarget = null
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
@@ -370,6 +439,7 @@ private fun RestaurantMenuTab(
             } else {
                 items(menuItems, key = { it.id }) { item ->
                     val itemBmp = rememberBase64ImageBitmap(item.imageBase64)
+                    val isUploadingThisItem = processingItemId == item.id
                     Card(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier
@@ -379,31 +449,56 @@ private fun RestaurantMenuTab(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Surface(
+                                onClick = {
+                                    if (processingItemId == null) {
+                                        quickPhotoTarget = item
+                                        launchQuickPhotoPicker()
+                                    }
+                                },
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.size(56.dp)
+                                modifier = Modifier
+                                    .size(56.dp)
+                                    .testTag("menu_item_photo_button_${item.id}")
                             ) {
-                                if (itemBmp != null) {
-                                    Image(
-                                        bitmap = itemBmp,
-                                        contentDescription = item.name,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                } else {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            Icons.Filled.RestaurantMenu,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                when {
+                                    isUploadingThisItem -> {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(22.dp),
+                                                strokeWidth = 2.5.dp
+                                            )
+                                        }
+                                    }
+                                    itemBmp != null -> {
+                                        Image(
+                                            bitmap = itemBmp,
+                                            contentDescription = "Cambiar foto de ${item.name}",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
                                         )
+                                    }
+                                    else -> {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                Icons.Filled.AddPhotoAlternate,
+                                                contentDescription = "Subir foto de ${item.name}",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(item.category, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                 Text(item.name, style = MaterialTheme.typography.titleMedium)
-                                if (item.description.isNotBlank()) {
+                                if (isUploadingThisItem) {
+                                    Text(
+                                        "Procesando foto...",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else if (item.description.isNotBlank()) {
                                     Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 }
                                 Text(
@@ -595,6 +690,7 @@ private fun CreateRestaurantDialog(
     onCreate: (String, String, String, String, String, String, Double, Double, String) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val suggestions by viewModel.geocodeSuggestions.collectAsStateWithLifecycle()
     val isGeocoding by viewModel.isGeocoding.collectAsStateWithLifecycle()
 
@@ -607,14 +703,22 @@ private fun CreateRestaurantDialog(
     var lat by remember { mutableStateOf(-33.4372) }
     var lng by remember { mutableStateOf(-70.6506) }
     var logoBase64 by remember { mutableStateOf("") }
+    var isProcessingLogo by remember { mutableStateOf(false) }
+    var logoError by remember { mutableStateOf<String?>(null) }
 
-    val picker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            ImageUtils.encodeUriToBase64Jpeg(context, uri, maxDimensionPx = 380)
-                .onSuccess { logoBase64 = it }
-                .onFailure { viewModel.showInfoMessage("No se pudo cargar el logo.") }
+    val launchPicker = rememberSafeImagePicker { uri ->
+        coroutineScope.launch {
+            isProcessingLogo = true
+            logoError = null
+            try {
+                ImageUtils.encodeUriToBase64JpegAsync(context, uri, maxDimensionPx = 380)
+                    .onSuccess { logoBase64 = it }
+                    .onFailure { err ->
+                        logoError = "No se pudo procesar el logo: ${err.localizedMessage ?: "formato no soportado"}"
+                    }
+            } finally {
+                isProcessingLogo = false
+            }
         }
     }
     val previewLogo = rememberBase64ImageBitmap(logoBase64)
@@ -637,27 +741,53 @@ private fun CreateRestaurantDialog(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.size(56.dp)
                     ) {
-                        if (previewLogo != null) {
-                            Image(
-                                bitmap = previewLogo,
-                                contentDescription = "Logo del restaurante",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        when {
+                            isProcessingLogo -> {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(22.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                }
+                            }
+                            previewLogo != null -> {
+                                Image(
+                                    bitmap = previewLogo,
+                                    contentDescription = "Logo del restaurante",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            else -> {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                     }
-                    OutlinedButton(
-                        onClick = {
-                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        OutlinedButton(
+                            onClick = launchPicker,
+                            enabled = !isProcessingLogo,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                when {
+                                    isProcessingLogo -> "Procesando imagen..."
+                                    previewLogo == null -> "Subir Logo"
+                                    else -> "Cambiar Logo"
+                                }
+                            )
                         }
-                    ) {
-                        Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (previewLogo == null) "Subir Logo" else "Cambiar Logo")
+                        if (logoError != null) {
+                            Text(
+                                text = logoError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                     }
                 }
                 OutlinedTextField(
@@ -743,7 +873,7 @@ private fun CreateRestaurantDialog(
         confirmButton = {
             Button(
                 onClick = { onCreate(name, category, description, phone, address, commune, lat, lng, logoBase64) },
-                enabled = name.trim().length >= 2 && address.trim().length >= 2 && commune.trim().length >= 2
+                enabled = !isProcessingLogo && name.trim().length >= 2 && address.trim().length >= 2 && commune.trim().length >= 2
             ) {
                 Text("Crear Local")
             }
@@ -761,18 +891,28 @@ private fun MenuItemDialog(
     onSave: (MenuItem) -> Unit
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     var name by remember { mutableStateOf(initial.name) }
     var description by remember { mutableStateOf(initial.description) }
     var category by remember { mutableStateOf(initial.category) }
     var priceText by remember { mutableStateOf(initial.priceClp.toString()) }
     var imageBase64 by remember { mutableStateOf(initial.imageBase64) }
+    var isProcessingPhoto by remember { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
 
-    val photoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            ImageUtils.encodeUriToBase64Jpeg(context, uri, maxDimensionPx = 440)
-                .onSuccess { imageBase64 = it }
+    val launchPhotoPicker = rememberSafeImagePicker { uri ->
+        coroutineScope.launch {
+            isProcessingPhoto = true
+            photoError = null
+            try {
+                ImageUtils.encodeUriToBase64JpegAsync(context, uri, maxDimensionPx = 440)
+                    .onSuccess { imageBase64 = it }
+                    .onFailure { err ->
+                        photoError = "No se pudo procesar la foto: ${err.localizedMessage ?: "formato no soportado"}"
+                    }
+            } finally {
+                isProcessingPhoto = false
+            }
         }
     }
     val photoBmp = rememberBase64ImageBitmap(imageBase64)
@@ -795,33 +935,62 @@ private fun MenuItemDialog(
                         color = MaterialTheme.colorScheme.surfaceVariant,
                         modifier = Modifier.size(64.dp)
                     ) {
-                        if (photoBmp != null) {
-                            Image(
-                                bitmap = photoBmp,
-                                contentDescription = "Foto del producto",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .clip(RoundedCornerShape(14.dp))
-                            )
-                        } else {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Filled.RestaurantMenu, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        when {
+                            isProcessingPhoto -> {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                }
+                            }
+                            photoBmp != null -> {
+                                Image(
+                                    bitmap = photoBmp,
+                                    contentDescription = "Foto del producto",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(RoundedCornerShape(14.dp))
+                                )
+                            }
+                            else -> {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.RestaurantMenu, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         OutlinedButton(
-                            onClick = {
-                                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                            }
+                            onClick = launchPhotoPicker,
+                            enabled = !isProcessingPhoto,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("menu_item_dialog_photo_button")
                         ) {
                             Icon(Icons.Filled.AddPhotoAlternate, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (photoBmp == null) "Subir Foto" else "Cambiar Foto")
+                            Text(
+                                when {
+                                    isProcessingPhoto -> "Procesando imagen..."
+                                    photoBmp == null -> "Subir Foto"
+                                    else -> "Cambiar Foto"
+                                }
+                            )
                         }
-                        if (imageBase64.isNotBlank()) {
-                            TextButton(onClick = { imageBase64 = "" }) {
+                        if (photoError != null) {
+                            Text(
+                                text = photoError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        if (imageBase64.isNotBlank() && !isProcessingPhoto) {
+                            TextButton(onClick = {
+                                imageBase64 = ""
+                                photoError = null
+                            }) {
                                 Text("Quitar foto")
                             }
                         }
@@ -871,7 +1040,7 @@ private fun MenuItemDialog(
                         )
                     )
                 },
-                enabled = name.trim().length >= 2 && price in 100..500000
+                enabled = !isProcessingPhoto && name.trim().length >= 2 && price in 100..500000
             ) {
                 Text("Guardar")
             }
@@ -880,4 +1049,30 @@ private fun MenuItemDialog(
             TextButton(onClick = onDismiss) { Text("Cancelar") }
         }
     )
+}
+
+@Composable
+private fun rememberSafeImagePicker(onImageSelected: (Uri) -> Unit): () -> Unit {
+    val latestCallback by rememberUpdatedState(onImageSelected)
+    val getContentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) latestCallback(uri)
+    }
+    val visualMediaLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) latestCallback(uri)
+    }
+    return remember(visualMediaLauncher, getContentLauncher) {
+        {
+            runCatching {
+                visualMediaLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            }.onFailure {
+                runCatching { getContentLauncher.launch("image/*") }
+            }
+        }
+    }
 }
